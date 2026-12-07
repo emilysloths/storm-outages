@@ -199,7 +199,8 @@ def main():
         .withColumn("restored_ts", F.least("restore_low_ts", "restore_gap_ts"))
         .withColumn(
             "restored_by_gap",
-            F.col("restore_low_ts").isNull() | (F.col("restore_gap_ts") < F.col("restore_low_ts")),
+            F.col("restore_low_ts").isNull()
+            | (F.col("restore_gap_ts").isNotNull() & (F.col("restore_gap_ts") < F.col("restore_low_ts"))),
         )
         .drop("trail")
     )
