@@ -10,6 +10,10 @@ Event rules (defaults, all overridable with flags):
     Only counties with denominator_ok = true are used, because percent out
     is meaningless without a reliable customer count.
   * Readings flagged stale_map = true are dropped (stale outage maps).
+  * Readings with customers_out missing are dropped and treated as a data
+    gap. Silver sets pct_out_capped = 1.0 on those rows (100 % out) even
+    though pct_out is null; about 6.8 M such rows sit in 2017-2021. The
+    percent is recomputed here as customers_out / denominator, capped at 1.
   * Within a county, a gap of more than --gap-minutes (60) between two
     active readings starts a new event.
   * Restoration time = first moment after the peak when customers out fall
@@ -108,8 +112,19 @@ def main():
         )
     )
     n_readings = timer.step("count_readings", readings.count)
+    n_missing = timer.step(
+        "count_missing_customers_out", lambda: readings.where(F.col("customers_out").isNull()).count()
+    )
 
-    usable = readings.where(F.col("denominator_ok") & ~F.coalesce(F.col("stale_map"), F.lit(False)))
+    usable = readings.where(
+        F.col("denominator_ok")
+        & ~F.coalesce(F.col("stale_map"), F.lit(False))
+        & F.col("customers_out").isNotNull()
+        & (F.col("denominator") > 0)
+    )
+    # Recompute instead of trusting silver's pct_out_capped (1.0 where customers_out is null).
+    pct = F.col("customers_out") / F.col("denominator")
+    usable = usable.withColumn("pct_out_capped", F.when(pct > 1.0, F.lit(1.0)).otherwise(pct))
     usable = usable.withColumn("ts", F.col("run_start_time").cast("long"))
     usable = usable.withColumn("active", F.col("pct_out_capped") >= F.lit(args.active_threshold))
 
@@ -223,12 +238,14 @@ def main():
     n_events = timer.step("count_events", written.count)
     n_active = written.agg(F.sum("n_active_readings")).first()[0] or 0
 
-    print(f"readings={n_readings:,} active_readings={n_active:,} events={n_events:,}", flush=True)
+    print(f"readings={n_readings:,} missing_customers_out_dropped={n_missing:,} "
+          f"active_readings={n_active:,} events={n_events:,}", flush=True)
 
     # ---- 5. Small outputs for the deck ------------------------------------
     write_small_csv(
         spark,
         [(run, args.years, "readings", n_readings),
+         (run, args.years, "missing_customers_out_dropped", n_missing),
          (run, args.years, "active_readings", n_active),
          (run, args.years, "outage_events", n_events)],
         ["run", "years", "stage", "rows"],
