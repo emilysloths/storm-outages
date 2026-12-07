@@ -1,22 +1,36 @@
 # storm-outages
 
-Big Data Technologies project: estimating whether a storm causes a large power outage in a US county, and how long restoration takes, from EAGLE-I outage readings (2014–2022, ~165M rows) and NOAA Storm Events, with PySpark on Google Cloud Dataproc.
+Big Data Technologies project: estimating whether a storm causes a large power outage in a US county (Task A), and how long restoration takes (Task B), from EAGLE-I outage readings (2014–2022, about 165M rows) and NOAA Storm Events, with PySpark and Spark MLlib on Google Cloud Dataproc.
 
 ## Where things live
 
 | What | Where |
 | --- | --- |
 | Raw, bronze and silver data (Phases 1–2, built by a teammate) | `gs://storm-outages/raw/`, `bronze/`, `silver/` |
-| This run's gold layer (Phase 3 onward) | `gs://storm-outages/gold_sakshi/` |
+| This run's gold layer, models and results (Phases 3–5) | `gs://storm-outages/gold_sakshi/` |
 | Code | this repo |
 
 Never write into `raw/`, `bronze/` or `silver/`.
+
+## Pipeline at a glance
+
+| Phase | Script | Reads | Writes | Presentation section |
+| --- | --- | --- | --- | --- |
+| 3a | `src/gold/build_outage_events.py` | `silver/outages` | `outage_events/` | Data pre-processing / ETL |
+| 3b | `src/gold/pair_storms.py` | `silver/storms`, `silver/county_quality`, `outage_events/` | `storm_outage_pairs/` (labels) | Data pre-processing / ETL |
+| 3 checks | `src/gold/check_gold.py`, `check_years.py`, `check_counties.py`, `check_sample.py` | gold and silver | `results/phase3_checks/` | Data (quality issues found) |
+| 4a | `src/features/build_features.py` | `storm_outage_pairs/`, `outage_events/` | `model_table/` (features, labels, split) | Solution |
+| 4b | `src/models/train_task_a.py` | `model_table/` | `results/phase4/task_a_<run>/`, `models/task_a_<run>/` | Solution, Metrics |
+| 4c | `src/models/train_task_b.py` | `model_table/` | `results/phase4/task_b_<run>/`, `models/task_b_<run>/` | Solution, Metrics |
+| 5 | the scripts above with `--train-frac`, `NUM_WORKERS`, `--run-label` | — | timings in each results folder | Scaling up and scaling out |
 
 ## Repo layout
 
 ```
 scripts/            create_cluster.sh, submit.sh, delete_cluster.sh
-src/gold/           build_outage_events.py (Phase 3a), pair_storms.py (Phase 3b)
+src/gold/           Phase 3: build_outage_events.py, pair_storms.py, check_*.py diagnostics
+src/features/       Phase 4: build_features.py (model table + grouped random split)
+src/models/         Phase 4: train_task_a.py (classification), train_task_b.py (regression)
 tests/              make_fake_silver.py: tiny fake silver layer for a local smoke test
 notebooks/          exploration and charts for the deck
 ```
@@ -25,24 +39,58 @@ notebooks/          exploration and charts for the deck
 
 ```
 ./scripts/create_cluster.sh                                   # about 2 minutes
-./scripts/submit.sh src/gold/build_outage_events.py --years 2014
-./scripts/submit.sh src/gold/pair_storms.py --years 2014
-# check the printed counts, then run all years:
 ./scripts/submit.sh src/gold/build_outage_events.py --years 2014-2022
 ./scripts/submit.sh src/gold/pair_storms.py --years 2014-2022
-./scripts/delete_cluster.sh
+./scripts/submit.sh src/gold/check_gold.py                    # per-year counts and sanity checks
 ```
 
-Outputs:
+Rules (each can be changed with a flag; see the top of each script): active reading = at least 1% of customers out; a gap over 60 minutes starts a new event; restoration = back to 10% of the peak, or the data stops (`restored_by_gap`); storm episodes capped at 48 hours; an outage pairs with a storm if it starts from 1 hour before to 6 hours after it; storms before a state's outage data begins are dropped.
 
-| Path | One row per |
-| --- | --- |
-| `gold_sakshi/outage_events/` | outage event (county, start, end, peak, restoration time) |
-| `gold_sakshi/storm_outage_pairs/` | storm episode × county, with labels `large_outage_2/5/10` and `restoration_label_hours` |
-| `gold_sakshi/results/phase3_counts/` | row counts at each step |
-| `gold_sakshi/results/benchmarks/phase3/` | step timings, for the scaling slides |
+**Silver-layer bug handled here:** in `silver/outages`, `pct_out_capped` is 1.0 when `customers_out` is null (6,763,505 readings, all in 2017–2021). `build_outage_events.py` drops those readings and recomputes percent out itself. Found with the `check_*.py` scripts.
 
-Default rules (each can be changed with a flag; see the top of each script): active reading = at least 1% of customers out; a gap over 60 minutes starts a new event; restoration = back to 10% of the peak, or the data stops; storm episodes capped at 48 hours; an outage pairs with a storm if it starts from 1 hour before to 6 hours after it.
+Results (2014–2022): 165,032,017 readings read; 6,763,505 dropped; 584,036 outage events; 235,073 storm–county pairs; 229,553 with a reliable customer count; 24,915 large outages (≥ 5% out, 10.9%).
+
+## Phase 4: features and models
+
+```
+./scripts/submit.sh src/features/build_features.py
+./scripts/submit.sh src/models/train_task_a.py      # full grid: LR, RF, GBT
+./scripts/submit.sh src/models/train_task_b.py
+```
+
+- Features: 46 storm, timing and county-size features known when the storm starts, plus state. No damage or outage columns.
+- Split: random 70/15/15 (seed 42), grouped by NOAA storm episode (episodes that share an outage are merged), stratified on large outage.
+- Task A uses class weights and picks each model's setting on validation PR-AUC; Task B predicts log(1 + hours) on outages with an observed recovery.
+- Useful flags: `--quick` (one setting per model), `--best` (only the winning setting), `--models gbt`, `--drop-features a,b`, `--train-frac 0.5`, `--run-label name`.
+
+Final models (GBT, without NOAA episode length; run label `no_episode`):
+
+| Task | Test metric | Model | Baseline |
+| --- | --- | --- | --- |
+| A: large outage (≥ 5% out) | PR-AUC | 0.370 | 0.110 |
+| A | ROC-AUC / precision / recall / F1 | 0.80 / 0.34 / 0.51 / 0.41 | 0.50 / 0.11 / 1.00 / 0.20 |
+| B: restoration hours | MAE (hours) | 7.80 | 8.35 |
+| B | R² on log hours | 0.195 | −0.02 |
+
+## Phase 5: scaling
+
+```
+# scale-up: share of training rows on 2 workers
+./scripts/submit.sh src/models/train_task_a.py --best --models gbt --drop-features f_episode_hours,f_long_episode --train-frac 0.25 --run-label scale_w2_f25
+# scale-out: 3 workers (8 vCPUs, the free-trial maximum)
+NUM_WORKERS=3 ./scripts/create_cluster.sh
+OUT=gs://storm-outages/gold_sakshi/bench ./scripts/submit.sh src/gold/build_outage_events.py --years 2014-2022 --run-label scale_w3
+```
+
+| Job | 2 workers | 3 workers | Speedup |
+| --- | --- | --- | --- |
+| Build outage events (165M readings), main step | 415.6 s | 306.1 s | 1.36× |
+| Task A GBT training (160k rows) | 116.0 s | 115.3 s | 1.01× |
+| Task B GBT training (34k rows) | 58.9 s | 50.8 s | 1.16× |
+
+Scale-up on 2 workers: Task A training took 89.6 s / 100.4 s / 116.0 s on 25% / 50% / 100% of the rows, with test PR-AUC 0.340 / 0.360 / 0.370. Each setup ran once.
+
+Always finish with `./scripts/delete_cluster.sh`.
 
 ## Local smoke test
 
@@ -53,4 +101,4 @@ python src/gold/build_outage_events.py --silver /tmp/fake/silver --out /tmp/fake
 python src/gold/pair_storms.py --silver /tmp/fake/silver --out /tmp/fake/gold --years 2014
 ```
 
-Expected: 4 outage events and 4 storm–county pairs, 1 of them a large outage.
+Expected: 4 outage events and 4 storm–county pairs, 1 of them a large outage. The model scripts need more rows than the fake layer has; they were tested on a synthetic table of about 6,000 pairs.
