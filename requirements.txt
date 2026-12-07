@@ -1,0 +1,4 @@
+# For local testing only; the cluster (Dataproc 2.3) already has Spark 3.5.
+pyspark==3.5.3
+pandas
+matplotlib
