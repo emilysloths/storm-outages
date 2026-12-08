@@ -1,4 +1,4 @@
-"""Phase 5: scale-up and scale-out runs of phase2_all.py (timings saved by the job itself).
+ """Phase 5: scale-up and scale-out runs of phase2_all.py (timings saved by the job itself).
 
 Usage: python3 src/bench/run_benchmarks.py --bucket YOUR_BUCKET
 """
