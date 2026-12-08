@@ -1,11 +1,18 @@
 # Data and outputs never go to GitHub (they live in gs://storm-outages)
 data/
+/raw/
+/bronze/
+/silver/
 *.parquet
 *.csv
+!results/*.csv
 *.csv.gz
+*.dbx
+*.zip
 spark-warehouse/
 metastore_db/
 derby.log
+*.log
 
 # Keys and secrets
 .env
