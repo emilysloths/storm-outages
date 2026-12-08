@@ -1,4 +1,4 @@
-"""Phase 5: tables and charts from the phase2_all.py timing logs.
+ """Phase 5: tables and charts from the phase2_all.py timing logs.
 
 Usage: python3 src/bench/scaling_report.py --bucket YOUR_BUCKET
 """
