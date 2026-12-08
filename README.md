@@ -85,10 +85,20 @@ OUT=gs://storm-outages/gold_sakshi/bench ./scripts/submit.sh src/gold/build_outa
 | Job | 2 workers | 3 workers | Speedup |
 | --- | --- | --- | --- |
 | Build outage events (165M readings), main step | 415.6 s | 306.1 s | 1.36× |
+| Pair storms (235k pairs), main step | 78.9 s | 67.4 s | 1.17× |
 | Task A GBT training (160k rows) | 116.0 s | 115.3 s | 1.01× |
 | Task B GBT training (34k rows) | 58.9 s | 50.8 s | 1.16× |
 
-Scale-up on 2 workers: Task A training took 89.6 s / 100.4 s / 116.0 s on 25% / 50% / 100% of the rows, with test PR-AUC 0.340 / 0.360 / 0.370. Each setup ran once.
+Scale-up on 2 workers:
+
+| Years | Readings | Build events (main step) | Pairs | Pair storms (main step) |
+| --- | --- | --- | --- | --- |
+| 2014 | 1.7M | 26.9 s | 3,144 | 55.9 s |
+| 2014–2016 | 27.9M | 113.8 s | 57,696 | 60.9 s |
+| 2014–2019 | 88.9M | 273.4 s | 147,828 | 67.9 s |
+| 2014–2022 | 165.0M | 415.6 s | 235,073 | 78.9 s |
+
+Task A training took 89.6 s / 100.4 s / 116.0 s on 25% / 50% / 100% of the rows, with test PR-AUC 0.340 / 0.360 / 0.370. Benchmark runs write to `gold_sakshi/bench/` (labels `scale_w2_y14`, `scale_w2_y16`, `scale_w2_y19`, `scale_w3`). Each setup ran once.
 
 Always finish with `./scripts/delete_cluster.sh`.
 
